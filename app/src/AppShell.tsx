@@ -16,9 +16,10 @@ import { Button } from './components/ui/button.js'
 import { EmptyState } from './components/ui/empty-state.js'
 import { Input } from './components/ui/input.js'
 import { Panel, PanelHeader } from './components/ui/panel.js'
+import { Select } from './components/ui/select.js'
 import { cn } from './lib/utils.js'
 import { formatRelative } from './labels.js'
-import type { MatterListPage } from './types.js'
+import type { MatterListItem, MatterListPage } from './types.js'
 
 type Section = 'home' | 'matters' | 'contacts' | 'deadlines' | 'temps' | 'docs' | 'settings'
 
@@ -155,6 +156,44 @@ export function AppShell() {
   )
 }
 
+/**
+ * The orders the liste des dossiers can be read in. « Avec plus de 25 dossiers, retrouver un dossier
+ * à l'œil est difficile » : by recency the list reshuffles every time she works, so a dossier is
+ * never where she last saw it. The other three stay put.
+ *
+ * Each has the one direction that makes sense for it, so there is no second control for ascending
+ * and descending: recency is newest first, and everything alphabetical runs A to Z.
+ */
+const MATTER_SORTS = {
+  LastActivity: { label: 'Dernière activité', descending: true },
+  Name: { label: 'Nom (A → Z)', descending: false },
+  Reference: { label: 'Référence', descending: false },
+  Client: { label: 'Client (A → Z)', descending: false },
+} as const
+
+type MatterSort = keyof typeof MATTER_SORTS
+
+const MATTER_SORT_SETTING = 'avocado.matters.sort'
+
+/** Remembered from one session to the next, and recency for whoever has never chosen. */
+function storedMatterSort(): MatterSort {
+  const stored = localStorage.getItem(MATTER_SORT_SETTING)
+
+  return stored !== null && stored in MATTER_SORTS ? (stored as MatterSort) : 'LastActivity'
+}
+
+/**
+ * The server sorts names without regard to case, but SQLite folds ASCII only: « Époux Martin » comes
+ * back after « ZOLA ». A French collator puts it under E, and reads « Dossier 9 » before « Dossier 10 ».
+ * Favourites stay on top, as the server sent them.
+ */
+const frenchOrder = new Intl.Collator('fr', { sensitivity: 'base', numeric: true })
+
+function byName(items: MatterListItem[]): MatterListItem[] {
+  return [...items].sort((a, b) =>
+    Number(b.isFavourite) - Number(a.isFavourite) || frenchOrder.compare(a.name, b.name))
+}
+
 function Matters({ selected, onSelect, onNewMatter }: {
   selected: string | null
   onSelect: (id: string | null) => void
@@ -163,7 +202,13 @@ function Matters({ selected, onSelect, onNewMatter }: {
   const [page, setPage] = useState<MatterListPage | null>(null)
   const [showClosed, setShowClosed] = useState(false)
   const [search, setSearch] = useState('')
+  const [sort, setSort] = useState<MatterSort>(storedMatterSort)
   const [error, setError] = useState<string | null>(null)
+
+  const chooseSort = (next: MatterSort) => {
+    localStorage.setItem(MATTER_SORT_SETTING, next)
+    setSort(next)
+  }
 
   /**
    * Read through a ref, never through the closure.
@@ -181,11 +226,14 @@ function Matters({ selected, onSelect, onNewMatter }: {
   const reload = useCallback(() => {
     const status = showClosed ? 'Closed' : 'Open'
 
+    // Everything the server will give in one page. The list has no « suite », so the default of
+    // forty silently hid the rest, and an alphabetical list that stops at « M » is worse than none.
     api<MatterListPage>(
-      `/api/matters?status=${status}&search=${encodeURIComponent(search)}&sort=LastActivity&descending=true`,
+      `/api/matters?status=${status}&search=${encodeURIComponent(search)}` +
+        `&sort=${sort}&descending=${MATTER_SORTS[sort].descending}&take=200`,
     )
       .then((result) => {
-        setPage(result)
+        setPage(sort === 'Name' ? { ...result, items: byName(result.items) } : result)
 
         const current = selectedRef.current
 
@@ -200,7 +248,7 @@ function Matters({ selected, onSelect, onNewMatter }: {
       .catch((failure: unknown) =>
         setError(failure instanceof ApiError ? failure.message : String(failure)),
       )
-  }, [showClosed, search, onSelect])
+  }, [showClosed, search, sort, onSelect])
 
   useEffect(reload, [reload])
 
@@ -220,6 +268,19 @@ function Matters({ selected, onSelect, onNewMatter }: {
             <Segment active={showClosed} onClick={() => setShowClosed(true)}>Clôturés</Segment>
           </SegmentGroup>
         </div>
+
+        <label className="flex shrink-0 items-center gap-1.5 border-b border-line-subtle px-1.5 py-1 text-[11.5px] text-ink-secondary">
+          <span className="shrink-0 pl-1">Trier par</span>
+          <Select
+            className="h-[26px] min-w-0 flex-1 text-[12px]"
+            value={sort}
+            onChange={(event) => chooseSort(event.target.value as MatterSort)}
+          >
+            {(Object.keys(MATTER_SORTS) as MatterSort[]).map((key) => (
+              <option key={key} value={key}>{MATTER_SORTS[key].label}</option>
+            ))}
+          </Select>
+        </label>
 
         <div className="shrink-0 border-b border-line-subtle px-1.5 py-1">
           <Input

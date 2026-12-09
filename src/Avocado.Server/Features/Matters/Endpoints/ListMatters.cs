@@ -127,7 +127,6 @@ public static class ListMatters
                     row.LastActivityAt, row.LastDocumentAt, row.LastTimeEntryAt,
                     row.LastInvoiceAt, row.LastMovementAt),
             })
-            .OrderByDescending(item => item.IsFavourite)
             .ToList();
 
         return Results.Ok(new MatterListPage(items, total));
@@ -187,52 +186,81 @@ public static class ListMatters
                                          d.Date >= today && d.Date <= today.AddDays(30))));
     }
 
+    /// <summary>
+    /// Favourites first, in SQL and not only within the page: a favourite that falls on the second
+    /// page of forty is not pinned at all. Then the chosen sort.
+    ///
+    /// <para>NOCASE on the text columns, because SQLite compares bytes otherwise and « dupont » would
+    /// sort after « ZOLA ». It folds ASCII only; the window finishes the job for accented initials
+    /// with a French collator, which SQLite does not have.</para>
+    /// </summary>
     private static IQueryable<Matter> Order(
         IQueryable<Matter> query,
         AvocadoDbContext database,
         MatterSort sort,
-        bool descending) => (sort, descending) switch
+        bool descending)
     {
-        (MatterSort.Reference, false) => query.OrderBy(matter => matter.Reference),
-        (MatterSort.Reference, true) => query.OrderByDescending(matter => matter.Reference),
+        var pinned = query.OrderByDescending(matter => matter.IsFavourite);
 
-        (MatterSort.Name, false) => query.OrderBy(matter => matter.Name),
-        (MatterSort.Name, true) => query.OrderByDescending(matter => matter.Name),
+        return (sort, descending) switch
+        {
+            (MatterSort.Reference, false) => pinned
+                .ThenBy(matter => EF.Functions.Collate(matter.Reference, "NOCASE")),
+            (MatterSort.Reference, true) => pinned
+                .ThenByDescending(matter => EF.Functions.Collate(matter.Reference, "NOCASE")),
 
-        (MatterSort.Client, false) => query.OrderBy(matter => matter.Parties
-            .Where(party => party.IsClient)
-            .OrderBy(party => party.Id)
-            .Select(party => party.Contact!.LegalName ?? party.Contact!.LastName)
-            .FirstOrDefault()),
-        (MatterSort.Client, true) => query.OrderByDescending(matter => matter.Parties
-            .Where(party => party.IsClient)
-            .OrderBy(party => party.Id)
-            .Select(party => party.Contact!.LegalName ?? party.Contact!.LastName)
-            .FirstOrDefault()),
+            (MatterSort.Name, false) => pinned
+                .ThenBy(matter => EF.Functions.Collate(matter.Name, "NOCASE")),
+            (MatterSort.Name, true) => pinned
+                .ThenByDescending(matter => EF.Functions.Collate(matter.Name, "NOCASE")),
 
-        (MatterSort.LastActivity, false) => query.OrderBy(matter => database.Activities
-            .Where(activity => activity.MatterId == matter.Id)
-            .Max(activity => (DateTimeOffset?)activity.OccurredAt)),
-        (MatterSort.LastActivity, true) => query.OrderByDescending(matter => database.Activities
-            .Where(activity => activity.MatterId == matter.Id)
-            .Max(activity => (DateTimeOffset?)activity.OccurredAt)),
+            // A dossier with no client sorts last either way, for the reason given below for a
+            // dossier with no échéance.
+            (MatterSort.Client, false) => pinned
+                .ThenBy(matter => !matter.Parties.Any(party => party.IsClient))
+                .ThenBy(matter => EF.Functions.Collate(
+                    matter.Parties
+                        .Where(party => party.IsClient)
+                        .OrderBy(party => party.Id)
+                        .Select(party => party.Contact!.LegalName ?? party.Contact!.LastName)
+                        .FirstOrDefault(),
+                    "NOCASE"))
+                .ThenBy(matter => EF.Functions.Collate(matter.Name, "NOCASE")),
+            (MatterSort.Client, true) => pinned
+                .ThenBy(matter => !matter.Parties.Any(party => party.IsClient))
+                .ThenByDescending(matter => EF.Functions.Collate(
+                    matter.Parties
+                        .Where(party => party.IsClient)
+                        .OrderBy(party => party.Id)
+                        .Select(party => party.Contact!.LegalName ?? party.Contact!.LastName)
+                        .FirstOrDefault(),
+                    "NOCASE"))
+                .ThenBy(matter => EF.Functions.Collate(matter.Name, "NOCASE")),
 
-        // Default. The subqueries are repeated inline rather than factored into a helper: EF cannot
-        // see through a method call and fails to translate the ORDER BY.
-        //
-        // Matters with no deadline sort last either way, a blank cell is not urgent, and SQLite
-        // orders NULLs first, which would otherwise bury the overdue rows underneath them.
-        (_, false) => query
-            .OrderBy(matter => !database.Deadlines
-                .Any(deadline => deadline.MatterId == matter.Id && !deadline.IsDone))
-            .ThenBy(matter => database.Deadlines
-                .Where(deadline => deadline.MatterId == matter.Id && !deadline.IsDone)
-                .Min(deadline => (DateOnly?)deadline.Date)),
-        (_, true) => query
-            .OrderBy(matter => !database.Deadlines
-                .Any(deadline => deadline.MatterId == matter.Id && !deadline.IsDone))
-            .ThenByDescending(matter => database.Deadlines
-                .Where(deadline => deadline.MatterId == matter.Id && !deadline.IsDone)
-                .Min(deadline => (DateOnly?)deadline.Date)),
-    };
+            (MatterSort.LastActivity, false) => pinned.ThenBy(matter => database.Activities
+                .Where(activity => activity.MatterId == matter.Id)
+                .Max(activity => (DateTimeOffset?)activity.OccurredAt)),
+            (MatterSort.LastActivity, true) => pinned.ThenByDescending(matter => database.Activities
+                .Where(activity => activity.MatterId == matter.Id)
+                .Max(activity => (DateTimeOffset?)activity.OccurredAt)),
+
+            // Default. The subqueries are repeated inline rather than factored into a helper: EF cannot
+            // see through a method call and fails to translate the ORDER BY.
+            //
+            // Matters with no deadline sort last either way, a blank cell is not urgent, and SQLite
+            // orders NULLs first, which would otherwise bury the overdue rows underneath them.
+            (_, false) => pinned
+                .ThenBy(matter => !database.Deadlines
+                    .Any(deadline => deadline.MatterId == matter.Id && !deadline.IsDone))
+                .ThenBy(matter => database.Deadlines
+                    .Where(deadline => deadline.MatterId == matter.Id && !deadline.IsDone)
+                    .Min(deadline => (DateOnly?)deadline.Date)),
+            (_, true) => pinned
+                .ThenBy(matter => !database.Deadlines
+                    .Any(deadline => deadline.MatterId == matter.Id && !deadline.IsDone))
+                .ThenByDescending(matter => database.Deadlines
+                    .Where(deadline => deadline.MatterId == matter.Id && !deadline.IsDone)
+                    .Min(deadline => (DateOnly?)deadline.Date)),
+        };
+    }
 }
