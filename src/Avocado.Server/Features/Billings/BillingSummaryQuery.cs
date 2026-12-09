@@ -29,7 +29,8 @@ public static class BillingSummaryQuery
             .Select(entry => new BillingTimeLine(
                 entry.DurationMinutes,
                 entry.HourlyRateCentsOverride,
-                entry.InvoiceId != null))
+                entry.InvoiceId != null,
+                entry.CreatedAt))
             .ToListAsync(cancellationToken);
 
         var invoices = await database.Invoices
@@ -39,7 +40,8 @@ public static class BillingSummaryQuery
                 invoice.BilledTimeCents,
                 invoice.IsAbandon,
                 invoice.IsPaid,
-                invoice.DeductsWithoutLines))
+                invoice.DeductsWithoutLines,
+                invoice.CreatedAt))
             .ToListAsync(cancellationToken);
 
         var ledger = await database.LedgerEntries

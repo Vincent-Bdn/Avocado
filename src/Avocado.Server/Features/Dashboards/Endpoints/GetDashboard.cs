@@ -200,6 +200,7 @@ public static class GetDashboard
                 MatterName = entry.Matter!.Name,
                 entry.DurationMinutes,
                 entry.Date,
+                entry.CreatedAt,
                 RateCents = entry.HourlyRateCentsOverride ?? entry.Matter.HourlyRateCents,
             })
             .ToListAsync(cancellationToken);
@@ -209,14 +210,28 @@ public static class GetDashboard
         // factures that predate factures taking their lines.
         var invoices = await database.Invoices
             .AsNoTracking()
-            .Where(invoice => invoice.Matter!.ClosedOn == null && !invoice.IsAbandon)
+            .Where(invoice => invoice.Matter!.ClosedOn == null)
             .Select(invoice => new
             {
                 invoice.MatterId,
                 invoice.AmountExclVatCents,
+                invoice.BilledTimeCents,
+                invoice.IsAbandon,
                 invoice.DeductsWithoutLines,
+                invoice.CreatedAt,
             })
             .ToListAsync(cancellationToken);
+
+        // An abandon is read for one thing only: it settles the dossier's time as a facture does,
+        // which is where a legacy deduction stops. It is not turnover and joins no sum below.
+        var settledAtByMatter = invoices
+            .GroupBy(invoice => invoice.MatterId)
+            .ToDictionary(
+                group => group.Key,
+                group => BillingSummary.LastSettledAt(
+                    group.Select(invoice => (invoice.BilledTimeCents, invoice.CreatedAt))));
+
+        invoices = [.. invoices.Where(invoice => !invoice.IsAbandon)];
 
         var invoicedByMatter = invoices
             .GroupBy(invoice => invoice.MatterId)
@@ -253,7 +268,11 @@ public static class GetDashboard
                     LeftToBillCents = BillingSummary.LeftToBill(
                         unbilledCents,
                         invoicedByMatter.GetValueOrDefault(group.Key.MatterId),
-                        legacyByMatter.GetValueOrDefault(group.Key.MatterId),
+                        BillingSummary.LegacyDeduction(
+                            group.Select(entry =>
+                                (entry.CreatedAt, entry.RateCents * entry.DurationMinutes / 60)),
+                            legacyByMatter.GetValueOrDefault(group.Key.MatterId),
+                            settledAtByMatter.GetValueOrDefault(group.Key.MatterId)),
                         forfait),
                     AgedCents = group
                         .Where(entry => entry.Date < ageingCutoff)

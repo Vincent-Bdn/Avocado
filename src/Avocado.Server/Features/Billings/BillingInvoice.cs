@@ -63,6 +63,9 @@ public class BillingInvoice
     /// <para>So they keep their old behaviour and nothing new is ever written with this set. It is
     /// invisible in the window, it cannot be turned on, and it empties itself as those factures age
     /// out of the dossiers that are still open.</para>
+    ///
+    /// <para>It subtracts from the time that was waiting the last time she settled the dossier, and
+    /// from nothing recorded since; see <see cref="ValueObjects.BillingSummary.LegacyDeduction"/>.</para>
     /// </summary>
     public bool DeductsWithoutLines { get; set; }
 

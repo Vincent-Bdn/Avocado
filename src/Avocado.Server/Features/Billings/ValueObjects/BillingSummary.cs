@@ -105,9 +105,12 @@ public sealed record BillingSummary(
                 .Where(facture => facture.BilledTimeCents != 0)
                 .Sum(facture => facture.AmountExclVatCents - facture.BilledTimeCents),
             inputs.SubcontractedCents,
-            billed
-                .Where(facture => facture.DeductsWithoutLines)
-                .Sum(facture => facture.AmountExclVatCents),
+            LegacyDeduction(
+                unbilled.Select(line => (line.CreatedAt, Value(line))),
+                billed
+                    .Where(facture => facture.DeductsWithoutLines)
+                    .Sum(facture => facture.AmountExclVatCents),
+                LastSettledAt(inputs.Factures.Select(facture => (facture.BilledTimeCents, facture.CreatedAt)))),
             inputs.FixedFeeCents);
     }
 
@@ -181,10 +184,53 @@ public sealed record BillingSummary(
             : factureVarianceCents;
 
     /// <summary>
-    /// <paramref name="legacyDeductionsCents"/> is the factures recorded before factures consumed
-    /// lines. They subtract although they consumed nothing, because the hours they paid for are still
-    /// sitting unbilled and nobody can say after the fact which ones they were. Nothing new is ever
-    /// written with that flag; see <see cref="BillingInvoice.DeductsWithoutLines"/>.
+    /// When the dossier's time was last settled: the latest facture or abandon that took lines with
+    /// it. Null while nothing has, which is the state every dossier was in the day the model changed.
+    /// </summary>
+    internal static DateTimeOffset? LastSettledAt(
+        IEnumerable<(long BilledTimeCents, DateTimeOffset CreatedAt)> factures) =>
+        factures
+            .Where(facture => facture.BilledTimeCents != 0)
+            .Select(facture => (DateTimeOffset?)facture.CreatedAt)
+            .Max();
+
+    /// <summary>
+    /// What the factures recorded before factures consumed lines still take off « reste à facturer ».
+    ///
+    /// <para>They subtract although they consumed nothing, because the hours they paid for were
+    /// sitting unbilled the day the model changed and nobody can say which ones they were. That
+    /// reason has an end, and the deduction used not to: it went on for the life of the dossier.
+    /// DIMPL carried a 1 200 € facture from before, billed and then wrote off everything it had,
+    /// and the next 1 h 30 she recorded, 375 €, read « il n'y a plus rien à facturer » and never
+    /// reached the accueil, because 375 − 1 200 is negative. The same incoherence a provision used
+    /// to cause, by the same mechanism.</para>
+    ///
+    /// <para><b>It stands against the time that was waiting the last time she settled, and nothing
+    /// typed in since.</b> A facture or an abandon that takes lines is her deciding what that time
+    /// was worth with the old facture in front of her; whatever the old facture had not absorbed by
+    /// then is not owed back by hours that did not exist yet. Until she settles anything, it stands
+    /// against all of it, which is the old behaviour and what the migration promised.</para>
+    ///
+    /// <para><b>And never more than that time is worth</b>, so the result cannot push « reste à
+    /// facturer » below zero.</para>
+    /// </summary>
+    /// <param name="unbilledLines">Each waiting line: when it was typed in, and its value.</param>
+    internal static long LegacyDeduction(
+        IEnumerable<(DateTimeOffset CreatedAt, long Cents)> unbilledLines,
+        long legacyFacturesCents,
+        DateTimeOffset? lastSettledAt)
+    {
+        var standingAgainstCents = unbilledLines
+            .Where(line => lastSettledAt is null || line.CreatedAt <= lastSettledAt)
+            .Sum(line => line.Cents);
+
+        return Math.Clamp(legacyFacturesCents, 0, Math.Max(0, standingAgainstCents));
+    }
+
+    /// <summary>
+    /// <paramref name="legacyDeductionsCents"/> is <see cref="LegacyDeduction"/>: what the factures
+    /// recorded before factures consumed lines still take off. Nothing new is ever written with that
+    /// flag; see <see cref="BillingInvoice.DeductsWithoutLines"/>.
     /// </summary>
     internal static long LeftToBill(
         long unbilledTimeCents,

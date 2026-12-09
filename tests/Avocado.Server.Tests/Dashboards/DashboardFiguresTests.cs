@@ -130,6 +130,53 @@ public class DashboardFiguresTests : IDisposable
     }
 
     /// <summary>
+    /// DIMPL, on the accueil. A facture from before the model changed, everything since written off,
+    /// then 1 h of new work: the dossier was missing from « Reste à facturer » altogether, because
+    /// the old facture still came off hours that did not exist when she settled.
+    /// </summary>
+    [Fact]
+    public async Task ListsADossierWhoseOldFactureOutlivedTheTimeItStoodAgainst()
+    {
+        var settled = new DateTimeOffset(2026, 8, 20, 10, 0, 0, TimeSpan.Zero);
+
+        var old = Invoice(new DateOnly(2026, 6, 25), 120_000);
+        old.DeductsWithoutLines = true;
+        old.CreatedAt = settled.AddDays(-50);
+
+        var abandon = Invoice(new DateOnly(2026, 8, 20), 0, billedTimeCents: 100_000, abandon: true);
+        abandon.CreatedAt = settled;
+
+        _vault.Save(new TimeEntry
+        {
+            MatterId = _matter.Id,
+            Date = new DateOnly(2026, 8, 1),
+            DurationMinutes = 250,
+            Task = "Soldé en mali",
+            IsBillable = true,
+            InvoiceId = abandon.Id,
+            CreatedAt = settled.AddDays(-19),
+        });
+
+        _vault.Save(new TimeEntry
+        {
+            MatterId = _matter.Id,
+            Date = new DateOnly(2026, 8, 27),
+            DurationMinutes = 60,
+            Task = "Diligences",
+            IsBillable = true,
+            CreatedAt = settled.AddDays(7),
+        });
+
+        await _vault.Database.SaveChangesAsync();
+
+        var fiche = await BillingSummaryQuery.ForMatterAsync(_vault.Database, _matter.Id, default);
+        var row = Assert.Single((await UnbilledAsync()).Matters);
+
+        Assert.Equal(24_000, fiche.LeftToBillCents);
+        Assert.Equal(24_000, row.LeftToBillCents);
+    }
+
+    /// <summary>
     /// A dossier au forfait belongs on the accueil, and its hours do not.
     ///
     /// <para>The card put « 13 h » next to a 2 000 € that is a price agreed in advance: not the value

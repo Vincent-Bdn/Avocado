@@ -3,10 +3,15 @@ namespace Avocado.Server.Features.Billings.ValueObjects;
 /// <param name="DurationMinutes">Billable only. Time marked non facturable never reaches here.</param>
 /// <param name="RateCentsOverride">« Je ne facture que la moitié », agreed on that line alone.</param>
 /// <param name="IsBilled">Taken by a facture or an abandon, and therefore no longer waiting.</param>
+/// <param name="CreatedAt">
+/// When she typed it in, not the day the work was done. Only <see cref="BillingSummary.LegacyDeduction"/>
+/// reads it.
+/// </param>
 public readonly record struct BillingTimeLine(
     int DurationMinutes,
     long? RateCentsOverride,
-    bool IsBilled);
+    bool IsBilled,
+    DateTimeOffset CreatedAt = default);
 
 /// <param name="BilledTimeCents">
 /// What the lines it took were worth, frozen on the day it was issued. Zero when it took none, which
@@ -17,7 +22,8 @@ public readonly record struct BillingFacture(
     long BilledTimeCents,
     bool IsAbandon,
     bool IsPaid,
-    bool DeductsWithoutLines);
+    bool DeductsWithoutLines,
+    DateTimeOffset CreatedAt = default);
 
 /// <summary>
 /// Everything one dossier's figures are computed from, as plain rows.
